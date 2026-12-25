@@ -1,13 +1,8 @@
-import pandas as pd
-import numpy as np
 import matplotlib.pyplot as plt
-import seaborn as sns
 import yfinance as yf
-from sklearn.preprocessing import MinMaxScaler
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 # Download stock data for Tesla (TSLA)
-data = yf.download("TSLA", start="2020-01-01", end="2024-03-04")
+data = yf.download("TSLA", start="2020-01-01", end="2024-03-04", multi_level_index=False)
 
 # Compute Moving Averages
 data['SMA_10'] = data['Close'].rolling(window=10).mean()
@@ -21,9 +16,6 @@ avg_gain = gain.rolling(14).mean()
 avg_loss = loss.rolling(14).mean()
 rs = avg_gain / avg_loss
 data['RSI'] = 100 - (100 / (1 + rs))
-
-# Fill missing values
-data.fillna(method='bfill', inplace=True)
 
 # 1️⃣ Stock Price Trend Over Time 📈
 plt.figure(figsize=(12,6))

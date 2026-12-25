@@ -1,112 +1,39 @@
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import yfinance as yf
-from sklearn.preprocessing import MinMaxScaler
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-import tensorflow as tf
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import LSTM, Dense, Dropout, Bidirectional
 from datetime import datetime, timedelta
 
-# Download past historical stock data for Reliance (NSE: RELIANCE)
+import matplotlib.pyplot as plt
+import pandas as pd
+
+from common import PriceForecaster, download, drop_unfinished_bar
+
+# Download the last 30 days of 5-minute data for Reliance (NSE: RELIANCE)
 ticker = "RELIANCE.NS"
-now = datetime.now()
-start_date = (now - timedelta(days=30)).strftime('%Y-%m-%d')  # Use last 30 days
-data = yf.download(ticker, interval="5m", start=start_date)
+start_date = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+data = download(ticker, interval="5m", start=start_date)
+data.index = data.index.tz_convert("Asia/Kolkata")
+data = drop_unfinished_bar(data, minutes=5)
 
-# Check if data is empty
-if data.empty:
-    print("No data retrieved. Check ticker symbol or market hours.")
-    exit()
+# NSE trades 9:15 to 15:30 IST, which is 75 five-minute bars. Forecast the rest
+# of today's session, or a full session if today's has ended or not started.
+last_bar = data.index[-1]
+closing_bar = last_bar.normalize() + pd.Timedelta(hours=15, minutes=25)
+steps = int((closing_bar - last_bar) / pd.Timedelta(minutes=5))
+if steps <= 0 or last_bar.date() != pd.Timestamp.now(tz="Asia/Kolkata").date():
+    steps = 75
 
-# Feature Engineering
-data['SMA_10'] = data['Close'].rolling(window=10).mean()
-data['SMA_50'] = data['Close'].rolling(window=50).mean()
-data.bfill(inplace=True)  # Fill missing values
+forecaster = PriceForecaster(data, use_rsi=False)
+forecaster.train(optimizer="adam", epochs=50)
+forecaster.evaluate()
+forecaster.evaluate_forecast(steps)
+future_predictions = forecaster.forecast(steps)
 
-data = data[['Close', 'Volume', 'SMA_10', 'SMA_50']]
+print(f"\nPredicted prices for the {steps} five-minute bars after {last_bar:%Y-%m-%d %H:%M} IST:")
+for i, price in enumerate(future_predictions, 1):
+    print(f"Bar {i} (+{i * 5} trading minutes): ₹{price:.2f}")
 
-# Normalize the data
-scaler = MinMaxScaler()
-data_scaled = scaler.fit_transform(data)
-
-# Prepare sequences
-def create_sequences(data, seq_length=50):
-    X, y = [], []
-    for i in range(len(data) - seq_length):
-        X.append(data[i:i + seq_length])
-        y.append(data[i + seq_length, 0])  # Predicting Close Price
-    return np.array(X), np.array(y)
-
-seq_length = 50  
-X, y = create_sequences(data_scaled, seq_length)
-
-# Split Data (80% Train, 20% Test)
-train_size = int(len(X) * 0.8)
-X_train, X_test = X[:train_size], X[train_size:]
-y_train, y_test = y[:train_size], y[train_size:]
-
-# Build the LSTM model
-model = Sequential([
-    Bidirectional(LSTM(128, return_sequences=True, input_shape=(seq_length, X.shape[2]))),
-    Dropout(0.3),
-    Bidirectional(LSTM(128, return_sequences=True)),
-    Dropout(0.3),
-    LSTM(100, return_sequences=True),
-    Dropout(0.3),
-    LSTM(100, return_sequences=False),
-    Dropout(0.3),
-    Dense(1)
-])
-
-# Compile Model
-model.compile(optimizer='adam', loss='mean_squared_error')
-model.fit(X_train, y_train, epochs=50, batch_size=16, verbose=1)
-
-# Predict on test data
-y_pred = model.predict(X_test)
-y_pred_actual = scaler.inverse_transform(np.hstack((y_pred, np.zeros((len(y_pred), data.shape[1]-1)))))[:, 0]
-y_test_actual = scaler.inverse_transform(np.hstack((y_test.reshape(-1,1), np.zeros((len(y_test), data.shape[1]-1)))))[:, 0]
-
-# Calculate Metrics
-r2 = r2_score(y_test_actual, y_pred_actual)
-mae = mean_absolute_error(y_test_actual, y_pred_actual)
-rmse = np.sqrt(mean_squared_error(y_test_actual, y_pred_actual))
-
-print(f"\nModel Accuracy Metrics:")
-print(f"✅ R² Score: {r2:.4f}")
-print(f"✅ Mean Absolute Error (MAE): {mae:.2f}")
-print(f"✅ Root Mean Squared Error (RMSE): {rmse:.2f}\n")
-
-# Predict prices for today minute-by-minute
-total_minutes_today = (16 - now.hour) * 60 - now.minute  # Until 4 PM IST
-future_input = X[-1].reshape(1, seq_length, X.shape[2])
-future_predictions = []
-
-for _ in range(total_minutes_today):
-    pred = model.predict(future_input)
-    future_predictions.append(pred[0, 0])
-    future_input = np.roll(future_input, -1, axis=1)
-    future_input[0, -1, 0] = pred  # Update Close price
-
-# Convert predictions back to actual scale
-future_predictions = scaler.inverse_transform(np.hstack((
-    np.array(future_predictions).reshape(-1,1),
-    np.zeros((total_minutes_today, data.shape[1]-1))
-)))[:, 0]
-
-
-# Print predicted prices for today
-print("\n📈 Predicted Prices for Today:")
-for i, price in enumerate(future_predictions):
-    print(f"Minute {i+1}: ₹{price:.2f}")
-
-# Plot predicted prices
-plt.figure(figsize=(12,6))
-plt.plot(range(1, total_minutes_today + 1), future_predictions, color='red', linestyle='dashed', label='Predicted Prices')
-plt.title("Reliance Industries (NSE: RELIANCE) Minute-by-Minute Stock Price Prediction")
-plt.xlabel("Minutes from Now")
+plt.figure(figsize=(12, 6))
+plt.plot(range(5, 5 * steps + 1, 5), future_predictions, color="red", linestyle="dashed", label="Predicted Prices")
+plt.title("Reliance Industries (NSE: RELIANCE) 5-Minute Stock Price Prediction")
+plt.xlabel("Trading Minutes Ahead")
 plt.ylabel("Stock Price (₹)")
 plt.legend()
 plt.show()
